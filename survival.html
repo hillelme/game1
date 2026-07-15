@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Circle Survival</title>
+  <style>
+    body { margin:0; overflow:hidden; background:#111; color:#fff; font-family:Arial, sans-serif; }
+    #ui { position:absolute; top:10px; left:10px; font-size:14px; z-index:5; }
+    #overlay {
+      position:absolute; top:0; left:0; width:100%; height:100%;
+      display:flex; flex-direction:column; justify-content:center; align-items:center;
+      background:#000c; color:#fff; z-index:10;
+    }
+    button { padding:10px 20px; margin:10px; font-size:18px; }
+    #inventoryPanel {
+      position:absolute; right:10px; top:10px; background:#000a; padding:10px; border:1px solid #555;
+      font-size:14px; z-index:6; display:none;
+    }
+  </style>
+</head>
+<body>
+<div id="ui"></div>
+
+<div id="inventoryPanel"></div>
+
+<div id="overlay">
+  <h1>Circle Survival</h1>
+  <p>Choose mode:</p>
+  <button onclick="startGame(1)">1 Player</button>
+  <button onclick="startGame(2)">2 Player</button>
+  <h3>Tutorial</h3>
+  <p>Player 1: Move with W A S D, break crates with SHIFT, attack with ?</p>
+  <p>Player 2: Move with Arrow Keys, break crates with Right SHIFT, attack with /</p>
+  <p>Open inventory with ENTER, use items with number keys (1–5).</p>
+  <p>Survive 10 waves, each harder than the last.</p>
+</div>
+
+<canvas id="game"></canvas>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener("resize", resize);
+
+let keys = {};
+document.addEventListener("keydown", e => { keys[e.key] = true; });
+document.addEventListener("keyup", e => { keys[e.key] = false; });
+
+let players = [];
+let crates = [];
+let enemies = [];
+let projectiles = [];
+let inventory = {
+  water:0, food:0, bandage:0,
+  metal:0, cloth:0, battery:0,
+  fuel:0, herbs:0, keys:0
+};
+let twoPlayer = false;
+let wave = 0;
+let waveTime = 0;
+let waveDuration = 120000; // 2 minutes per wave
+let gameRunning = false;
+let darkness = false;
+let weather = null; // "rain","fog","wind","lightning"
+let inventoryOpen = false;
+let message = "";
+let lastLightning = 0;
+
+const ui = document.getElementById("ui");
+const overlay = document.getElementById("overlay");
+const inventoryPanel = document.getElementById("inventoryPanel");
+
+function startGame(mode){
+  twoPlayer = (mode === 2);
+  overlay.style.display = "none";
+  initGame();
+  gameRunning = true;
+  requestAnimationFrame(loop);
+}
+
+function initGame(){
+  players = [
+    { x:canvas.width*0.3, y:canvas.height*0.5, r:18, color:"cyan", hp:100, maxHp:100, speed:3, armour:0, boostTime:0 }
+  ];
+  if(twoPlayer){
+    players.push({ x:canvas.width*0.7, y:canvas.height*0.5, r:18, color:"orange", hp:100, maxHp:100, speed:3, armour:0, boostTime:0 });
+  }
+  crates = [];
+  enemies = [];
+  projectiles = [];
+  for(let i=0;i<30;i++){
+    crates.push(makeCrate());
+  }
+  wave = 1;
+  waveTime = performance.now();
+  setupWave();
+}
+
+function makeCrate(){
+  const types = ["normal","poison","explosive","supply"];
+  let t = "normal";
+  const roll = Math.random();
+  if(roll < 0.1) t = "poison";
+  else if(roll < 0.18) t = "explosive";
+  else if(roll < 0.24) t = "supply";
+  return {
+    x:Math.random()*canvas.width,
+    y:Math.random()*canvas.height,
+    r:16,
+    hp:3,
+    type:t
+  };
+}
+
+function setupWave(){
+  enemies = [];
+  darkness = (wave === 3 || wave === 7);
+  weather = null;
+  if(wave === 4) weather = "rain";
+  if(wave === 6) weather = "fog";
+  if(wave === 8) weather = "wind";
+  if(wave === 9) weather = "lightning";
+
+  let baseCount = 5 + wave*3;
+  for(let i=0;i<baseCount;i++){
+    enemies.push(makeEnemy("normal"));
+  }
+
+  // fast mobs
+  if(wave >= 2){
+    for(let i=0;i<wave;i++){
+      enemies.push(makeEnemy("fast"));
+    }
+  }
+  // tank mobs
+  if(wave >= 3){
+    for(let i=0;i<wave;i++){
+      enemies.push(makeEnemy("tank"));
+    }
+  }
+  // elite
+  if(wave >= 4){
+    enemies.push(makeEnemy("elite"));
+  }
+  // horde rush
+  if(wave === 5 || wave === 10){
+    for(let i=0;i<40;i++){
+      enemies.push(makeEnemy("horde"));
+    }
+  }
+  // boss
+  if(wave === 10){
+    enemies.push(makeEnemy("boss"));
+  }
+}
+
+function makeEnemy(type){
+  let base = {
+    x:Math.random()*canvas.width,
+    y:Math.random()*canvas.height,
+    r:14,
+    speed:1.5,
+    hp:20,
+    color:"red",
+    type:type
+  };
+  if(type === "fast"){
+    base.speed = 3;
+    base.r = 12;
+    base.hp = 15;
+    base.color = "yellow";
+  } else if(type === "tank"){
+    base.speed = 1;
+    base.r = 22;
+    base.hp = 60;
+    base.color = "purple";
+  } else if(type === "elite"){
+    base.speed = 2.5;
+    base.r = 18;
+    base.hp = 80;
+    base.color = "magenta";
+  } else if(type === "horde"){
+    base.speed = 2.8;
+    base.r = 8;
+    base.hp = 8;
+    base.color = "lime";
+  } else if(type === "boss"){
+    base.speed = 1.8;
+    base.r = 30;
+    base.hp = 200;
+    base.color = "white";
+  } else {
+    base.color = `hsl(${Math.random()*360},80%,50%)`;
+  }
+  return base;
+}
+
+function loop(timestamp){
+  if(!gameRunning) return;
+
+  const now = performance.now();
+  handleInput();
+  updatePlayers(now);
+  updateCrates(now);
+  updateEnemies(now);
+  updateProjectiles();
+  applyWeather(now);
+  checkCollisions();
+  draw(now);
+  updateUI(now);
+
+  if(now - waveTime > waveDuration){
+    wave++;
+    if(wave > 10){
+      message = "You survived all 10 waves! 🎉";
+      gameRunning = false;
+    } else {
+      waveTime = now;
+      setupWave();
+      message = `Wave ${wave} begins!`;
+    }
+  }
+
+  if(players.every(p => p.hp <= 0)){
+    message = "Game Over";
+    gameRunning = false;
+  }
+
+  requestAnimationFrame(loop);
+}
+
+function handleInput(){
+  // inventory toggle
+  if(keys["Enter"]){
+    inventoryOpen = true;
+  } else {
+    inventoryOpen = false;
+  }
+
+  // use items (simple mapping)
+  if(inventoryOpen){
+    if(keys["1"] && inventory.water > 0){
+      inventory.water--;
+      players.forEach(p=>p.hp = Math.min(p.maxHp, p.hp + 10));
+    }
+    if(keys["2"] && inventory.food > 0){
+      inventory.food--;
+      players.forEach(p=>p.hp = Math.min(p.maxHp, p.hp + 15));
+    }
+    if(keys["3"] && inventory.bandage > 0){
+      inventory.bandage--;
+      players.forEach(p=>p.hp = Math.min(p.maxHp, p.hp + 25));
+    }
+    if(keys["4"] && inventory.metal > 0 && inventory.cloth > 0){
+      inventory.metal--; inventory.cloth--;
+      players.forEach(p=>p.armour = 0.5); // 50% damage reduction
+    }
+    if(keys["5"] && inventory.battery > 0){
+      inventory.battery--;
+      players.forEach(p=>p.boostTime = performance.now() + 10000); // 10s speed boost
+    }
+  }
+}
+
+function updatePlayers(now){
+  players.forEach((p, idx)=>{
+    let speed = p.speed;
+    if(p.boostTime && now < p.boostTime) speed *= 1.8;
+
+    if(idx === 0){
+      if(keys["w"]) p.y -= speed;
+      if(keys["s"]) p.y += speed;
+      if(keys["a"]) p.x -= speed;
+      if(keys["d"]) p.x += speed;
+      if(keys["?"]){
+        spawnAttack(p);
+      }
+    } else {
+      if(keys["ArrowUp"]) p.y -= speed;
+      if(keys["ArrowDown"]) p.y += speed;
+      if(keys["ArrowLeft"]) p.x -= speed;
+      if(keys["ArrowRight"]) p.x += speed;
+      if(keys["/"]){
+        spawnAttack(p);
+      }
+    }
+
+    // keep in bounds
+    p.x = Math.max(p.r, Math.min(canvas.width - p.r, p.x));
+    p.y = Math.max(p.r, Math.min(canvas.height - p.r, p.y));
+  });
+}
+
+function spawnAttack(p){
+  // simple short-range pulse
+  projectiles.push({
+    x:p.x, y:p.y, r:p.r+10, life:150, created:performance.now()
+  });
+}
+
+function updateCrates(now){
+  players.forEach((p, idx)=>{
+    let breakingKey = (idx === 0 ? keys["Shift"] : keys["ShiftRight"]);
+    if(breakingKey){
+      crates.forEach(c=>{
+        let dist = Math.hypot(p.x - c.x, p.y - c.y);
+        if(dist < p.r + c.r + 5){
+          c.hp -= 0.03; // ~3 seconds to break
+          if(c.hp <= 0){
+            handleCrateBreak(c, p);
+            crates.splice(crates.indexOf(c),1);
+          }
+        }
+      });
+    }
+  });
+
+  // respawn crates slowly
+  if(crates.length < 20){
+    crates.push(makeCrate());
+  }
+}
+
+function handleCrateBreak(c, p){
+  if(c.type === "poison"){
+    players.forEach(pl=>pl.hp -= 10);
+    message = "Poison crate! You took damage.";
+  } else if(c.type === "explosive"){
+    players.forEach(pl=>{
+      let d = Math.hypot(pl.x - c.x, pl.y - c.y);
+      if(d < 120) pl.hp -= 25;
+    });
+    message = "Exploding crate!";
+  } else if(c.type === "supply"){
+    inventory.keys++;
+    inventory.metal += 2;
+    inventory.cloth += 2;
+    inventory.battery++;
+    inventory.fuel++;
+    inventory.herbs += 2;
+    message = "Supply crate! Big loot.";
+  } else {
+    // normal crate: random resources
+    inventory.water += Math.floor(Math.random()*2);
+    inventory.food += Math.floor(Math.random()*2);
+    inventory.bandage += Math.floor(Math.random()*2);
+    inventory.metal += Math.floor(Math.random()*2);
+    inventory.cloth += Math.floor(Math.random()*2);
+    inventory.battery += Math.floor(Math.random()*2);
+    inventory.fuel += Math.floor(Math.random()*2);
+    inventory.herbs += Math.floor(Math.random()*2);
+  }
+}
+
+function updateEnemies(now){
+  enemies.forEach(e=>{
+    // choose nearest player
+    let target = players.reduce((best, p)=>{
+      if(p.hp <= 0) return best;
+      let d = Math.hypot(p.x - e.x, p.y - e.y);
+      if(!best || d < best.d) return {p, d};
+      return best;
+    }, null);
+    if(!target) return;
+
+    let dx = target.p.x - e.x;
+    let dy = target.p.y - e.y;
+    let dist = Math.hypot(dx,dy) || 1;
+    e.x += dx/dist * e.speed;
+    e.y += dy/dist * e.speed;
+  });
+
+  // lightning damage to enemies
+  if(weather === "lightning"){
+    if(now - lastLightning > 2000){
+      lastLightning = now;
+      enemies.forEach(e=>{
+        if(Math.random() < 0.2){
+          e.hp -= 30;
+        }
+      });
+    }
+  }
+
+  // remove dead enemies, drop loot
+  enemies = enemies.filter(e=>{
+    if(e.hp <= 0){
+      // drop some resources
+      inventory.water += Math.floor(Math.random()*2);
+      inventory.food += Math.floor(Math.random()*2);
+      if(e.type === "elite" || e.type === "boss"){
+        inventory.keys++;
+        inventory.metal += 2;
+        inventory.herbs += 2;
+      }
+      return false;
+    }
+    return true;
+  });
+}
+
+function updateProjectiles(){
+  const now = performance.now();
+  projectiles = projectiles.filter(pr=>{
+    if(now - pr.created > pr.life) return false;
+    enemies.forEach(e=>{
+      let d = Math.hypot(pr.x - e.x, pr.y - e.y);
+      if(d < pr.r + e.r){
+        e.hp -= 30;
+      }
+    });
+    return true;
+  });
+}
+
+function applyWeather(now){
+  if(weather === "rain"){
+    players.forEach(p=>p.speed = 2.5);
+  } else if(weather === "fog"){
+    // visual only in draw
+  } else if(weather === "wind"){
+    players.forEach(p=>{
+      p.x += Math.sin(now/1000)*0.5;
+    });
+  }
+}
+
+function checkCollisions(){
+  enemies.forEach(e=>{
+    players.forEach(p=>{
+      if(p.hp <= 0) return;
+      let d = Math.hypot(p.x - e.x, p.y - e.y);
+      if(d < p.r + e.r){
+        let dmg = 8;
+        if(e.type === "tank") dmg = 15;
+        if(e.type === "elite") dmg = 18;
+        if(e.type === "boss") dmg = 25;
+        if(p.armour > 0) dmg *= (1 - p.armour);
+        p.hp -= dmg;
+      }
+    });
+  });
+}
+
+function draw(now){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  // darkness
+  if(darkness){
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    players.forEach(p=>{
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(p.x,p.y,150,0,Math.PI*2);
+      ctx.clip();
+      drawWorld();
+      ctx.restore();
+    });
+  } else {
+    drawWorld();
+  }
+
+  // fog overlay
+  if(weather === "fog"){
+    ctx.fillStyle = "rgba(200,200,200,0.3)";
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+  }
+}
+
+function drawWorld(){
+  // crates
+  crates.forEach(c=>{
+    if(c.type === "poison") ctx.fillStyle = "green";
+    else if(c.type === "explosive") ctx.fillStyle = "red";
+    else if(c.type === "supply") ctx.fillStyle = "gold";
+    else ctx.fillStyle = "saddlebrown";
+    ctx.beginPath();
+    ctx.arc(c.x,c.y,c.r,0,Math.PI*2);
+    ctx.fill();
+  });
+
+  // enemies
+  enemies.forEach(e=>{
+    ctx.fillStyle = e.color;
+    ctx.beginPath();
+    ctx.arc(e.x,e.y,e.r,0,Math.PI*2);
+    ctx.fill();
+  });
+
+  // players
+  players.forEach(p=>{
+    if(p.hp <= 0) ctx.fillStyle = "#555";
+    else ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+    ctx.fill();
+
+    // hp bar
+    ctx.fillStyle = "red";
+    ctx.fillRect(p.x - 20, p.y - p.r - 10, 40, 5);
+    ctx.fillStyle = "lime";
+    ctx.fillRect(p.x - 20, p.y - p.r - 10, 40*(p.hp/p.maxHp), 5);
+  });
+
+  // projectiles
+  projectiles.forEach(pr=>{
+    ctx.strokeStyle = "white";
+    ctx.beginPath();
+    ctx.arc(pr.x,pr.y,pr.r,0,Math.PI*2);
+    ctx.stroke();
+  });
+}
+
+function updateUI(now){
+  const timeLeft = Math.max(0, Math.floor((waveDuration - (now - waveTime))/1000));
+  ui.textContent =
+    `Wave: ${wave} | Time left: ${timeLeft}s | ` +
+    `Water:${inventory.water} Food:${inventory.food} Bandage:${inventory.bandage} ` +
+    `Metal:${inventory.metal} Cloth:${inventory.cloth} Battery:${inventory.battery} ` +
+    `Fuel:${inventory.fuel} Herbs:${inventory.herbs} Keys:${inventory.keys} ` +
+    (message ? " | " + message : "");
+
+  if(inventoryOpen){
+    inventoryPanel.style.display = "block";
+    inventoryPanel.innerHTML =
+      `<b>Inventory</b><br>
+       1: Water (${inventory.water})<br>
+       2: Food (${inventory.food})<br>
+       3: Bandage (${inventory.bandage})<br>
+       4: Armour (Metal ${inventory.metal}, Cloth ${inventory.cloth})<br>
+       5: Speed Boost (Battery ${inventory.battery})<br>
+       (Hold ENTER to view, press number keys to use)`;
+  } else {
+    inventoryPanel.style.display = "none";
+  }
+}
+</script>
+</body>
+</html>
